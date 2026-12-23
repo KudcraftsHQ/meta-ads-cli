@@ -20,6 +20,9 @@ type Runtime struct {
 	Client *graph.Client
 	S3     *store.Client
 
+	// Set when the command line names several ad accounts; see accounts.go.
+	multi multiAccount
+
 	Format output.Format
 	// FormatExplicit records whether --output was given, which is how discovery
 	// commands know to switch from readable text to structured output.

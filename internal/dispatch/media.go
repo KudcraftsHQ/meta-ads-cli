@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/KudcraftsHQ/meta-ads-cli/internal/config"
 	"github.com/KudcraftsHQ/meta-ads-cli/internal/store"
 	"github.com/KudcraftsHQ/meta-ads-cli/internal/upload"
 	"github.com/spf13/cobra"
@@ -19,16 +18,15 @@ func ImageCommand(rt *Runtime) *cobra.Command {
 		SilenceUsage: true,
 	}
 
-	var accountID string
 	up := &cobra.Command{
 		Use:          "upload <file>",
 		Short:        "Upload an image and return its hash",
 		Long:         "Uploads an image to the ad account's library. The file may be " + upload.Describe() + ".",
-		Example:      "  meta-ads image upload ./creative.png\n  meta-ads image upload s3://assets/creative.png --account-id act_123",
+		Example:      "  meta-ads image upload ./creative.png\n  meta-ads image upload s3://assets/creative.png --account act_123",
 		Args:         cobra.ExactArgs(1),
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			account, err := rt.account(accountID)
+			account, err := rt.account()
 			if err != nil {
 				return err
 			}
@@ -43,7 +41,6 @@ func ImageCommand(rt *Runtime) *cobra.Command {
 			return rt.Render(raw)
 		},
 	}
-	up.Flags().StringVar(&accountID, "account-id", "", "ad account to upload into (defaults to the configured account)")
 
 	cmd.AddCommand(up)
 	return cmd
@@ -59,7 +56,6 @@ func VideoCommand(rt *Runtime) *cobra.Command {
 	}
 
 	var (
-		accountID   string
 		title       string
 		chunkMB     int
 		wait        bool
@@ -79,7 +75,7 @@ func VideoCommand(rt *Runtime) *cobra.Command {
 		Args:         cobra.ExactArgs(1),
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			account, err := rt.account(accountID)
+			account, err := rt.account()
 			if err != nil {
 				return err
 			}
@@ -110,7 +106,6 @@ func VideoCommand(rt *Runtime) *cobra.Command {
 		},
 	}
 	f := up.Flags()
-	f.StringVar(&accountID, "account-id", "", "ad account to upload into (defaults to the configured account)")
 	f.StringVar(&title, "title", "", "title for the uploaded video")
 	f.IntVar(&chunkMB, "chunk-mb", 8, "maximum chunk size in MiB")
 	f.BoolVar(&wait, "wait", false, "block until Meta finishes encoding")
@@ -181,13 +176,9 @@ func S3Command(rt *Runtime) *cobra.Command {
 }
 
 // account resolves which ad account a media command should act on.
-func (r *Runtime) account(override string) (string, error) {
-	id := override
-	if id == "" {
-		id = r.Config.AccountID
+func (r *Runtime) account() (string, error) {
+	if r.Config.AccountID == "" {
+		return "", fmt.Errorf("no ad account: pass --account, or set META_ACCOUNT_ID")
 	}
-	if id == "" {
-		return "", fmt.Errorf("no ad account: pass --account-id, or set META_ACCOUNT_ID")
-	}
-	return config.NormalizeAccountID(id), nil
+	return r.Config.AccountID, nil
 }

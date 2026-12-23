@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"text/tabwriter"
 
 	"github.com/KudcraftsHQ/meta-ads-cli/internal/config"
@@ -31,6 +32,7 @@ func ConfigCommand(rt *Runtime) *cobra.Command {
 			c := rt.Config
 			view := map[string]any{
 				"profile":      c.Profile,
+				"label":        c.Label,
 				"config_file":  config.Path(),
 				"account_id":   c.AccountID,
 				"api_version":  c.APIVersion,
@@ -41,7 +43,10 @@ func ConfigCommand(rt *Runtime) *cobra.Command {
 				return rt.RenderValue(view)
 			}
 			tw := tabwriter.NewWriter(rt.Out, 0, 0, 2, ' ', 0)
-			for _, k := range []string{"profile", "config_file", "account_id", "api_version", "access_token", "app_secret"} {
+			for _, k := range []string{"profile", "label", "config_file", "account_id", "api_version", "access_token", "app_secret"} {
+				if k == "label" && c.Label == "" {
+					continue
+				}
 				fmt.Fprintf(tw, "%s\t%v\n", k, view[k])
 			}
 			return tw.Flush()
@@ -60,14 +65,28 @@ func ConfigCommand(rt *Runtime) *cobra.Command {
 			}
 			names := file.Names()
 			if rt.isStructured() {
-				return rt.RenderValue(names)
+				rows := make([]map[string]any, 0, len(names))
+				for _, n := range names {
+					p := file.Profiles[n]
+					rows = append(rows, map[string]any{
+						"name":       n,
+						"label":      p.Label,
+						"account_id": config.NormalizeAccountID(p.AccountID),
+					})
+				}
+				return rt.RenderValue(rows)
 			}
 			if len(names) == 0 {
 				fmt.Fprintf(rt.Out, "no profiles defined in %s\n", file.Path)
 				return nil
 			}
+			width := 0
 			for _, n := range names {
-				fmt.Fprintln(rt.Out, n)
+				width = max(width, len(n))
+			}
+			for _, n := range names {
+				line := fmt.Sprintf("%-*s  %s", width, n, file.Profiles[n].Label)
+				fmt.Fprintln(rt.Out, strings.TrimRight(line, " "))
 			}
 			return nil
 		},
@@ -110,7 +129,63 @@ func ConfigCommand(rt *Runtime) *cobra.Command {
 		},
 	}
 
-	cmd.AddCommand(show, profiles, verify)
+	accounts := &cobra.Command{
+		Use:   "accounts",
+		Short: "List the ad accounts the token can see, and which profile names each",
+		Long: "Reads me/adaccounts with the resolved token and matches the result against\n" +
+			"the profiles in the config file. `default` marks the account this invocation\n" +
+			"would act on.",
+		Example:      "  meta-ads config accounts -o table\n  meta-ads config accounts --profile client-b",
+		Args:         cobra.NoArgs,
+		SilenceUsage: true,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if rt.Client.DryRun {
+				raw, err := rt.Client.Do(cmd.Context(), adAccountsRequest())
+				if err != nil {
+					return err
+				}
+				return rt.Render(raw)
+			}
+			if err := rt.Config.RequireToken(); err != nil {
+				return err
+			}
+			rows, err := listAdAccounts(cmd.Context(), rt.Client)
+			if err != nil {
+				return err
+			}
+
+			visible := map[string]bool{}
+			for _, row := range rows {
+				id, _ := row["id"].(string)
+				visible[id] = true
+				var names, labels []string
+				for _, p := range rt.multi.file.ForAccount(id) {
+					names = append(names, p.Name)
+					if p.Label != "" {
+						labels = append(labels, p.Label)
+					}
+				}
+				row["profile"] = strings.Join(names, ",")
+				row["label"] = strings.Join(labels, ",")
+				row["default"] = id == rt.Config.AccountID
+			}
+			for _, p := range rt.multi.file.WithAccounts() {
+				if id := config.NormalizeAccountID(p.AccountID); !visible[id] {
+					rt.Warnf("profile %s (%s) is not visible to this token", p.Name, id)
+				}
+			}
+			if len(rt.Columns) == 0 {
+				rt.Columns = []string{"id", "name", "account_status", "currency", "timezone_name", "profile", "label", "default"}
+			}
+			data := make([]any, len(rows))
+			for i, row := range rows {
+				data[i] = row
+			}
+			return rt.RenderValue(map[string]any{"data": data})
+		},
+	}
+
+	cmd.AddCommand(show, profiles, accounts, verify)
 	return cmd
 }
 

@@ -37,7 +37,7 @@ func UsageCommand(rt *Runtime) *cobra.Command {
 				account = config.NormalizeAccountID(args[0])
 			}
 			if account == "" {
-				return fmt.Errorf("no ad account: pass one, or set --account-id / META_ACCOUNT_ID")
+				return fmt.Errorf("no ad account: pass one, or set --account / META_ACCOUNT_ID")
 			}
 
 			c := rt.Client

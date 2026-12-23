@@ -65,6 +65,9 @@ func opCommand(rt *Runtime, res *tree.Resource, op *tree.Op) *cobra.Command {
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 	}
+	if isRead && isAccountResource(res) {
+		cmd.Annotations = map[string]string{multiAccountOK: "true"}
+	}
 
 	flags := cmd.Flags()
 	flags.StringVar(&id, "id", "", "node id to act on (defaults to the configured account for ad-account operations)")
@@ -73,7 +76,7 @@ func opCommand(rt *Runtime, res *tree.Resource, op *tree.Op) *cobra.Command {
 	flags.StringVar(&rawParam, "params", "", "JSON object merged into the request; explicit flags win")
 	if isRead {
 		flags.BoolVar(&all, "all", false, "follow pagination until exhausted")
-		flags.IntVar(&maxItems, "max-items", 0, "stop after this many items when using --all")
+		flags.IntVar(&maxItems, "max-items", 0, "stop after this many items when using --all (per account when reading several)")
 		flags.BoolVar(&summary, "summary", false, "ask Meta for the result summary, including total_count")
 	}
 	_ = flags.MarkHidden("select")
@@ -83,15 +86,21 @@ func opCommand(rt *Runtime, res *tree.Resource, op *tree.Op) *cobra.Command {
 
 	cmd.RunE = func(cmd *cobra.Command, _ []string) error {
 		node := strings.TrimSpace(id)
+		if isAccountResource(res) && strings.Contains(node, ",") {
+			return graph.Usagef("--id takes one ad account, got %q; reads take a list through --account", node)
+		}
+		if rt.multi.on && node != "" {
+			return errIDWithAccounts
+		}
 		if node == "" {
 			node = defaultNode(rt, res)
 		}
-		if node == "" {
+		if node == "" && !rt.multi.on {
 			return fmt.Errorf("--id is required: %s addresses a specific %s node", op.Name, res.Class)
 		}
 		// Ad account ids are the one node type people habitually type without
 		// their prefix, and the API only accepts the act_ form.
-		if res.Name == "ad-account" || strings.HasPrefix(res.Name, "ad-account-") {
+		if isAccountResource(res) {
 			node = config.NormalizeAccountID(node)
 		}
 
@@ -108,6 +117,10 @@ func opCommand(rt *Runtime, res *tree.Resource, op *tree.Op) *cobra.Command {
 		}
 		if summary {
 			params["summary"] = "true"
+		}
+
+		if rt.multi.on {
+			return runAccounts(cmd.Context(), rt, op.Endpoint, params, all, maxItems)
 		}
 
 		req := graph.Request{
@@ -159,13 +172,15 @@ func runPaginated(ctx context.Context, rt *Runtime, req graph.Request, maxItems 
 // defaultNode fills in --id for the resources where the ad account is the only
 // sensible target, so the configured account does not have to be repeated.
 func defaultNode(rt *Runtime, res *tree.Resource) string {
-	if rt.Config.AccountID == "" {
-		return ""
-	}
-	if res.Name == "ad-account" || strings.HasPrefix(res.Name, "ad-account-") {
+	if isAccountResource(res) {
 		return rt.Config.AccountID
 	}
 	return ""
+}
+
+// isAccountResource reports whether a resource's node is an ad account.
+func isAccountResource(res *tree.Resource) bool {
+	return res.Name == "ad-account" || strings.HasPrefix(res.Name, "ad-account-")
 }
 
 // joinPath assembles the request path from a node id and the operation's
