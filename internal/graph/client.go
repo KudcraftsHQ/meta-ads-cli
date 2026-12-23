@@ -308,6 +308,11 @@ func describeRequest(method, endpoint string, values url.Values) json.RawMessage
 		"url":     endpoint,
 		"params":  safe,
 	}
+	// Named on its own so nobody has to pick the target out of the URL before
+	// approving a write.
+	if account := actPattern.FindString(endpoint); account != "" {
+		doc["account"] = account
+	}
 	raw, _ := json.Marshal(doc)
 	return raw
 }

@@ -51,21 +51,34 @@ For more than one account, use profiles in `~/.config/meta-ads/config.toml`:
 access_token = "EAAB..."
 account_id = "act_111"
 
-[client-b]
-access_token = "EAAC..."
+[client-b]                  # same token, another account
+label = "Client B"          # optional, shown by `config show` and `config profiles`
 account_id = "act_222"
+
+[client-c]                  # its own token, from another app
+access_token = "EAAC..."
+app_secret = ""             # don't inherit the default profile's secret
+account_id = "act_333"
 ```
+
+A profile inherits `access_token`, `app_secret` and `api_version` from the default profile
+(the keys at the top, or under `[default]`) when it leaves them out. `account_id` is never
+inherited.
 
 ```bash
-meta-ads --profile client-b insights --level campaign
+meta-ads insights -a client-b --level campaign    # by profile name, credentials included
+meta-ads insights -a act_222 --level campaign     # by id, with the current credentials
+meta-ads insights --profile client-b --level campaign
 ```
 
-Flags beat environment variables, which beat the config file. Check what resolved, and
-that it works:
+Explicit flags beat environment variables, which beat the named profile, then the default
+profile, then the built-in default. Check what resolved, that it works, and which accounts
+the token can see:
 
 ```bash
 meta-ads config show
 meta-ads config verify
+meta-ads config accounts -o table
 ```
 
 ## Find your way around
@@ -133,6 +146,21 @@ meta-ads insights --level ad --since 2026-07-01 --until 2026-07-31 --all -o csv 
 meta-ads insights --level adset --breakdowns publisher_platform,age
 ```
 
+Several ad accounts can be read at once:
+
+```bash
+meta-ads insights --all-accounts --preset yesterday -o table
+meta-ads insights -a client-b,act_333 --level campaign --all
+meta-ads ad-account get-campaigns --all-accounts --fields id,name,status --all
+```
+
+`--all-accounts` covers every account named in the config file or, when fewer than two are,
+every account the token can see. Rows are merged into one `data` array (streamed with
+`-o ndjson`) and each carries its `account_id`. If one account fails the command fails, so a
+merged report is never silently partial. Only `insights` and the GET operations of
+`ad-account` accept this: everything else, writes above all, takes exactly one account and
+exits `2` otherwise.
+
 The full edge is still there as `meta-ads ad-account get-insights` if you need a parameter
 the shortcut does not expose.
 
@@ -170,6 +198,8 @@ meta-ads ad-account create-ad-video --file-url "$url"
 | `--cache-ttl` | How long GET responses are reused from the disk cache (default `60s`) |
 | `--no-cache` | Always call Meta; skip the GET cache |
 | `--profile` | Which config-file profile to use |
+| `-a, --account` | Ad account to act on: an id or a profile name; reads take a comma-separated list (`--account-id` is an alias) |
+| `--all-accounts` | Read every configured account (`insights`, `ad-account` GETs) |
 
 Exit codes, so scripts can branch:
 

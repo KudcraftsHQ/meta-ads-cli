@@ -23,6 +23,8 @@ type globals struct {
 	accessToken string
 	appSecret   string
 	accountID   string
+	account     string
+	allAccounts bool
 	apiVersion  string
 	format      string
 	pretty      bool
@@ -81,7 +83,9 @@ func NewRoot(args []string, out, errOut io.Writer) *cobra.Command {
 	pf.StringVar(&g.profile, "profile", "", "profile from the config file to use")
 	pf.StringVar(&g.accessToken, "access-token", "", "access token (overrides META_ACCESS_TOKEN)")
 	pf.StringVar(&g.appSecret, "app-secret", "", "app secret, used to sign requests with appsecret_proof")
-	pf.StringVar(&g.accountID, "account-id", "", "default ad account, with or without the act_ prefix")
+	pf.StringVar(&g.accountID, "account-id", "", "same as --account")
+	pf.StringVarP(&g.account, "account", "a", "", "ad account to act on: an id, with or without act_, or a profile name; reads also take a comma-separated list")
+	pf.BoolVar(&g.allAccounts, "all-accounts", false, "read every configured ad account (insights and read-only ad-account operations)")
 	pf.StringVar(&g.apiVersion, "api-version", "", "Graph API version to call")
 	pf.StringVarP(&g.format, "output", "o", "json", "output format: "+strings.Join(output.Formats(), ", "))
 	pf.BoolVar(&g.pretty, "pretty", false, "indent JSON output")
@@ -135,17 +139,49 @@ func setup(rt *Runtime, g *globals, cmd *cobra.Command) error {
 		return err
 	}
 
-	cfg, err := config.Resolve(config.Overrides{
-		Profile:     g.profile,
-		AccessToken: g.accessToken,
-		AppSecret:   g.appSecret,
-		AccountID:   g.accountID,
-		APIVersion:  g.apiVersion,
-	}, meta.APIVersion)
+	names, err := accountNames(cmd, g)
 	if err != nil {
 		return err
 	}
-	cfg.AccountID = config.NormalizeAccountID(cfg.AccountID)
+	multi := g.allAccounts || len(names) > 1
+	if multi && cmd.Annotations[multiAccountOK] == "" {
+		return graph.Usagef("`%s` takes exactly one ad account: --all-accounts and comma-separated account lists "+
+			"only work on reads (insights and the GET operations of ad-account)", cmd.CommandPath())
+	}
+
+	file, err := config.Load()
+	if err != nil {
+		return err
+	}
+	resolve := func(account string) (config.Config, error) {
+		cfg, err := file.Resolve(config.Overrides{
+			Profile:     g.profile,
+			AccessToken: g.accessToken,
+			AppSecret:   g.appSecret,
+			AccountID:   account,
+			APIVersion:  g.apiVersion,
+		}, meta.APIVersion)
+		if err != nil {
+			return cfg, &graph.UsageError{Err: err}
+		}
+		cfg.AccountID = config.NormalizeAccountID(cfg.AccountID)
+		return cfg, nil
+	}
+
+	account := ""
+	if len(names) == 1 {
+		account = names[0]
+	}
+	cfg, err := resolve(account)
+	if err != nil {
+		return err
+	}
+	if multi {
+		// Nothing may fall back to the default account when several were asked for.
+		cfg.AccountID, cfg.Label = "", ""
+	} else if strings.Contains(cfg.AccountID, ",") {
+		return graph.Usagef("META_ACCOUNT_ID and account_id take one ad account, got %q; use --account for a list", cfg.AccountID)
+	}
 	rt.Config = cfg
 
 	format, err := output.Parse(g.format)
@@ -169,25 +205,33 @@ func setup(rt *Runtime, g *globals, cmd *cobra.Command) error {
 		baseURL, videoURL = override, override
 	}
 
-	rt.Client = graph.New(graph.Options{
-		Token:      cfg.AccessToken,
-		AppSecret:  cfg.AppSecret,
-		APIVersion: cfg.APIVersion,
-		BaseURL:    baseURL,
-		VideoURL:   videoURL,
-		MaxRetries: g.maxRetries,
-		Timeout:    g.timeout,
-		DryRun:     g.dryRun,
-		Trace:      trace,
-		MaxWait:    g.maxWait,
-		Warn:       rt.Err,
-		Cache:      newCache(g),
-	})
+	newClient := func(cfg config.Config) *graph.Client {
+		return graph.New(graph.Options{
+			Token:      cfg.AccessToken,
+			AppSecret:  cfg.AppSecret,
+			APIVersion: cfg.APIVersion,
+			BaseURL:    baseURL,
+			VideoURL:   videoURL,
+			MaxRetries: g.maxRetries,
+			Timeout:    g.timeout,
+			DryRun:     g.dryRun,
+			Trace:      trace,
+			MaxWait:    g.maxWait,
+			Warn:       rt.Err,
+			Cache:      newCache(g),
+		})
+	}
+	rt.Client = newClient(cfg)
+	rt.multi = multiAccount{
+		on: multi, all: g.allAccounts, names: names,
+		file: file, resolve: resolve, newClient: newClient,
+	}
 	rt.S3 = store.New(g.awsRegion)
 
 	// Discovery and config commands work offline, so a missing token should
-	// not stop them; anything that talks to the API needs one.
-	if needsToken(cmd) && !g.dryRun {
+	// not stop them; anything that talks to the API needs one. A multi-account
+	// read checks each account's own token instead.
+	if needsToken(cmd) && !g.dryRun && !multi {
 		if err := cfg.RequireToken(); err != nil {
 			return err
 		}

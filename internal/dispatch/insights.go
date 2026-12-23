@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -58,14 +59,21 @@ func InsightsCommand(rt *Runtime) *cobra.Command {
 		Long: "Reads the insights edge with sensible defaults: a useful metric set,\n" +
 			"identity columns for the level you asked for, and last_30d when no date\n" +
 			"range is given.\n\n" +
+			"--all-accounts, or a comma-separated --account, reports on several ad\n" +
+			"accounts at once: one merged result, with account_id and account_name on\n" +
+			"every row. --all-accounts covers the accounts named by config profiles, or,\n" +
+			"when fewer than two are configured, every account the token can see.\n\n" +
 			"Everything the raw edge accepts is still reachable through\n" +
 			"`meta-ads ad-account get-insights`.",
 		Example: "  meta-ads insights --level campaign --preset last_7d --output table\n" +
 			"  meta-ads insights 23842 --level ad --since 2026-07-01 --until 2026-07-31 --all\n" +
-			"  meta-ads insights --level adset --breakdowns publisher_platform --output csv",
+			"  meta-ads insights --level adset --breakdowns publisher_platform --output csv\n" +
+			"  meta-ads insights --all-accounts --preset yesterday --output table\n" +
+			"  meta-ads insights --account client-a,act_123 --level campaign",
 		Args:         cobra.MaximumNArgs(1),
 		GroupID:      "core",
 		SilenceUsage: true,
+		Annotations:  map[string]string{multiAccountOK: "true"},
 	}
 
 	f := cmd.Flags()
@@ -82,7 +90,7 @@ func InsightsCommand(rt *Runtime) *cobra.Command {
 	f.StringSliceVar(&sortBy, "sort", nil, "sort spec, e.g. spend_descending")
 	f.IntVar(&limit, "limit", 0, "rows per page")
 	f.BoolVar(&all, "all", false, "follow pagination until exhausted")
-	f.IntVar(&maxItems, "max-items", 0, "stop after this many rows when using --all")
+	f.IntVar(&maxItems, "max-items", 0, "stop after this many rows when using --all (per account when reading several)")
 
 	registerInsightsCompletions(cmd)
 
@@ -91,10 +99,16 @@ func InsightsCommand(rt *Runtime) *cobra.Command {
 		if len(args) == 1 {
 			node = strings.TrimSpace(args[0])
 		}
+		if strings.Contains(node, ",") {
+			return graph.Usagef("insights takes one id, got %q; use --account for several ad accounts", node)
+		}
+		if rt.multi.on && node != "" {
+			return errIDWithAccounts
+		}
 		if node == "" {
 			node = rt.Config.AccountID
 		}
-		if node == "" {
+		if node == "" && !rt.multi.on {
 			return fmt.Errorf("no node to report on: pass an id, or set META_ACCOUNT_ID")
 		}
 		// A bare numeric id at this point is an ad account -- campaign and ad
@@ -138,6 +152,9 @@ func InsightsCommand(rt *Runtime) *cobra.Command {
 		if len(selected) == 0 {
 			selected = defaultFields(level)
 		}
+		if rt.multi.on {
+			selected = withAccountFields(selected)
+		}
 		params["fields"] = strings.Join(selected, ",")
 
 		if len(breakdowns) > 0 {
@@ -160,6 +177,10 @@ func InsightsCommand(rt *Runtime) *cobra.Command {
 				return fmt.Errorf("--filter must be a JSON array of filtering clauses")
 			}
 			params["filtering"] = json.RawMessage(filtering)
+		}
+
+		if rt.multi.on {
+			return runAccounts(cmd.Context(), rt, "insights", params, all, maxItems)
 		}
 
 		req := graph.Request{
@@ -188,6 +209,17 @@ func defaultFields(level string) []string {
 		out = append(out, ident...)
 	}
 	return append(out, defaultMetrics...)
+}
+
+// withAccountFields makes sure rows from different accounts can be told apart.
+func withAccountFields(fields []string) []string {
+	out := append([]string{}, fields...)
+	for _, f := range identityFields["account"] {
+		if !slices.Contains(out, f) {
+			out = append(out, f)
+		}
+	}
+	return out
 }
 
 func checkDate(v, flag string) error {

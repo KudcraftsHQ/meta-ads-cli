@@ -123,6 +123,18 @@ func (e *APIError) Hint() string {
 	return ""
 }
 
+// UsageError is a command line that asks for something the CLI refuses to do,
+// caught before any request goes out.
+type UsageError struct{ Err error }
+
+func (e *UsageError) Error() string { return e.Err.Error() }
+func (e *UsageError) Unwrap() error { return e.Err }
+
+// Usagef builds a UsageError.
+func Usagef(format string, args ...any) error {
+	return &UsageError{Err: fmt.Errorf(format, args...)}
+}
+
 // ExitCode maps an error onto a shell exit status so scripts can branch.
 //
 //	1  generic failure          4  rate limited
@@ -132,6 +144,10 @@ func ExitCode(err error) int {
 	var throttle *ThrottleError
 	if errors.As(err, &throttle) {
 		return 4
+	}
+	var usage *UsageError
+	if errors.As(err, &usage) {
+		return 2
 	}
 	var apiErr *APIError
 	if !asAPIError(err, &apiErr) {
